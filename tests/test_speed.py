@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication, QLabel
 
 from onlyflow import audio
 from onlyflow.config import DEFAULTS
+from onlyflow.controller import Controller
 from onlyflow.history import History
 from onlyflow.home_ui import FIRST, HistoryRow, HomePage
 from onlyflow.stallwatch import StallWatch
@@ -97,6 +98,40 @@ class ReadyMicrophoneTest(unittest.TestCase):
         r.reopen(None)
         self.assertEqual(len(FakeStream.made), 2)
         self.assertTrue(r.active)
+
+    def test_a_dead_microphone_is_replaced_soon_after_the_key_goes_down(self):
+        r = audio.Recorder(keep_ready=True)
+        r.prepare(None)
+        c = Controller.__new__(Controller)
+        c.recorder, c.settings, c._prerolling = r, {"capture_on_press": True, "microphone": None}, False
+        with mock.patch.object(audio, "refresh_devices") as rescan, \
+                self.assertLogs("onlyflow.controller", "WARNING") as logs:
+            c._on_press()                              # the key goes down; the hold is not confirmed yet
+            end = time.monotonic() + 0.25
+            while len(FakeStream.made) < 2 and time.monotonic() < end:
+                app.processEvents()
+                time.sleep(0.005)
+            self.assertEqual(len(FakeStream.made), 2)  # a new stream before the 300 ms hold is over
+            rescan.assert_not_called()                 # the quick try
+            FakeStream.made[1].speak()
+            end = time.monotonic() + 0.3
+            while time.monotonic() < end:
+                app.processEvents()
+                time.sleep(0.005)
+        self.assertEqual((len(FakeStream.made), len(logs.output)), (2, 1))   # it works now: left alone
+        self.assertIn("kept ready for", logs.output[0])
+
+    def test_a_working_microphone_is_left_alone(self):
+        r = audio.Recorder(keep_ready=True)
+        c = Controller.__new__(Controller)
+        c.recorder, c.settings, c._prerolling = r, {"capture_on_press": True, "microphone": None}, False
+        c._on_press()
+        FakeStream.made[0].speak()
+        end = time.monotonic() + 0.3
+        while time.monotonic() < end:
+            app.processEvents()
+            time.sleep(0.005)
+        self.assertEqual(len(FakeStream.made), 1)
 
     def test_a_stuck_device_never_hangs_the_stop(self):
         r = audio.Recorder(keep_ready=True)

@@ -119,6 +119,18 @@ class Recorder:
         self._current = 0
         self._blocks = 0
         self._started = 0.0
+        self._ready_at = 0.0                 # when the waiting stream was put aside
+        self._waited: float | None = None    # how long the recording stream had waited (None: opened just now)
+
+    def silence_report(self) -> str:
+        """For the log, when a running stream delivers nothing."""
+        try:
+            running = self._stream.active
+        except Exception as exc:
+            running = f"unknown ({exc})"
+        origin = "opened just now" if self._waited is None else f"kept ready for {self._waited:.0f} s"
+        return (f"{origin}, no sound {(time.perf_counter() - self._started) * 1000:.0f} ms after start, "
+                f"Windows says running: {running}")
 
     @property
     def active(self) -> bool:
@@ -134,13 +146,16 @@ class Recorder:
         self._chunks, self.level, self.peak, self._blocks = [], 0.0, 0.0, 0
         with self._device:
             ready = self._take_ready(microphone)
+            self._waited = None
             if ready is not None:
+                self._waited = time.perf_counter() - self._ready_at
                 try:
                     self._begin(*ready)
                     return
                 except Exception as exc:
                     log.warning("The prepared microphone would not start (%s); opening it again", exc)
                     self._close(ready[0])
+                    self._waited = None
             try:
                 self._open(microphone)
             except Exception as exc:
@@ -186,6 +201,7 @@ class Recorder:
                 self.discard()
             try:
                 self._ready = self._create(microphone)
+                self._ready_at = time.perf_counter()
             except Exception:
                 log.debug("could not prepare the microphone", exc_info=True)
 
@@ -210,10 +226,12 @@ class Recorder:
                 self.discard()
                 refresh_devices()
 
-    def reopen(self, microphone: str | None = None) -> None:
-        """The running stream delivers nothing: give it up and record on a new one."""
+    def reopen(self, microphone: str | None = None, rescan: bool = True) -> None:
+        """The running stream delivers nothing: give it up and record on a new one. Re-reading the device list
+        takes extra time, so the first try goes without it."""
         self.cancel(reuse=False)
-        self.rescan()
+        if rescan:
+            self.rescan()
         self.start(microphone)
 
     @staticmethod
@@ -247,6 +265,7 @@ class Recorder:
             with self._device:
                 if self._ready is None:
                     self._ready = (stream, self._open_info)
+                    self._ready_at = time.perf_counter()
                     return
         threading.Thread(target=self._close_locked, args=(stream,), name="onlyflow-mic-close", daemon=True).start()
 

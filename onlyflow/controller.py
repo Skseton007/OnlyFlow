@@ -7,7 +7,7 @@ import time
 import wave
 
 import numpy as np
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from . import (appcontext, cloudstt, compose, guard, hinglishfix, learnwatch, micstate, paste, recsession, textai,
                timing)
@@ -33,6 +33,7 @@ MIN_SECONDS = 0.35
 # API key; without one the text stays in the spoken language.
 LOCAL_TRANSLATE = False
 MAX_SECONDS = 300
+MIC_CHECK_MS = 150          # by then a working microphone has long delivered sound (audio.SILENT_STREAM is 0.12 s)
 RECORDINGS_DIR = DATA_DIR / "recordings"
 KEEP_RECORDINGS = 10
 
@@ -413,8 +414,32 @@ class Controller(QObject):
             self.recorder.start(self.settings["microphone"])
             self._mic_open = (time.perf_counter() - t0, "on key press")
             self._prerolling = True
+            self._watch_mic()
         except Exception:
             log.debug("early capture failed", exc_info=True)
+
+    def _watch_mic(self, again: bool = False) -> None:
+        """A good stream delivers within 40-60 ms. Look soon after starting, not only when the hold is confirmed:
+        every moment a dead stream goes unnoticed is speech lost."""
+        QTimer.singleShot(MIC_CHECK_MS, lambda: self._check_mic(again))
+
+    def _check_mic(self, again: bool = False) -> None:
+        if not self.recorder.silent_stream:
+            return
+        try:
+            self._revive_mic(rescan=again)
+        except Exception:
+            log.warning("Could not reopen the microphone", exc_info=True)
+            return
+        if not again:
+            self._watch_mic(again=True)       # still nothing: re-read the device list too
+
+    def _revive_mic(self, rescan: bool) -> None:
+        report = self.recorder.silence_report()
+        began = time.perf_counter()
+        self.recorder.reopen(self.settings["microphone"], rescan=rescan)
+        log.warning("The microphone delivered nothing (%s); opened it again%s in %.2f s", report,
+                    " after re-reading the device list" if rescan else "", time.perf_counter() - began)
 
     @Slot()
     def _on_tap(self) -> None:
@@ -432,10 +457,11 @@ class Controller(QObject):
                 t0 = time.perf_counter()
                 self.recorder.start(self.settings["microphone"])
                 self._mic_open = (time.perf_counter() - t0, "after the hold")
+                self._watch_mic()
             self._prerolling = False
-            if self.recorder.silent_stream:      # unplugged or lost after sleep: open it afresh
-                log.warning("The microphone delivered nothing; opening it again")
-                self.recorder.reopen(self.settings["microphone"])
+            if self.recorder.silent_stream:      # unplugged or lost after sleep, and not yet noticed
+                self._revive_mic(rescan=False)
+                self._watch_mic(again=True)
         except Exception:
             log.exception("microphone start failed")
             self.pill.set_state(MESSAGE, "Microphone unavailable", hold=2.5)
