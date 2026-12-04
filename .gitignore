@@ -1,0 +1,16 @@
+# Large or machine-specific, recreate with the steps in README.md
+.venv/
+models/
+__pycache__/
+*.pyc
+*.pyo
+.cache/
+*.log
+
+# never commit personal data or keys
+.env
+*.db
+*.db-wal
+*.db-shm
+*.wav
+settings*.json
